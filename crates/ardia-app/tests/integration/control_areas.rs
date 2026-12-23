@@ -221,6 +221,33 @@ pub(crate) fn err(code: &str, message: &str) -> (String, String) {
 }
 
 #[test]
+fn file_commands_answer_where_files_can_be_armed_and_where_they_cannot() {
+    let mut rig = Rig::new();
+    assert_eq!(rig.result("files.arms", json!({})), json!({ "items": [] }));
+    assert_eq!(
+        rig.result("files.disarm", json!({})),
+        json!({ "cleared": 0 })
+    );
+    let folder = std::fs::canonicalize(rig._dir.path()).expect("real");
+    let path = folder.join("later.zip").to_string_lossy().into_owned();
+    let reply = rig.reply("files.armDownload", json!({ "path": path }));
+    let message = reply["error"]["message"].as_str().unwrap_or_default();
+    let needs_a_mac = message.contains(ardia_app::file_arms::UNSUPPORTED);
+    assert_eq!(
+        needs_a_mac,
+        !ardia_platform::OsKind::current().is_mac(),
+        "{reply}"
+    );
+    let waiting = usize::from(!needs_a_mac);
+    let listed = rig.result("files.arms", json!({}));
+    assert_eq!(listed["items"].as_array().map(Vec::len), Some(waiting));
+    assert_eq!(
+        rig.result("files.disarm", json!({})),
+        json!({ "cleared": waiting })
+    );
+}
+
+#[test]
 fn splits_answer_like_the_old_socket() {
     let mut rig = Rig::new();
     let a = rig.open("https://a.example/");
