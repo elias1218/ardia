@@ -444,6 +444,47 @@ fn files_arm_upload_refuses_bad_paths_and_tabs_before_copying_anything() {
 }
 
 #[test]
+fn files_disarm_beats_a_page_that_is_about_to_take_the_file_and_leaves_a_taken_one() {
+    use ardia_app::control_ops::table::{Run, find};
+    let (_keep, real) = real_dir();
+    let source = real.join("a.txt");
+    std::fs::write(&source, b"armed").expect("write");
+    let mut rig = files_rig();
+    let tab = rig.tab.clone();
+    let arm = |rig: &mut Rig| {
+        rig.result(
+            "files.armUpload",
+            json!({ "tab": tab.as_str(), "paths": [text(&source)] }),
+        )
+    };
+    let Run::Later(disarm) = find("files.disarm").expect("listed").run else {
+        panic!("files.disarm answers later");
+    };
+
+    let unused = arm(&mut rig);
+    let (tell, told) = std::sync::mpsc::channel();
+    let done = Box::new(move |answer| tell.send(answer).expect("asked"));
+    disarm(&rig.app, 0, json!({}), done);
+    assert_eq!(rig.chooser_in(&tab, None), ArmedPanel::NotArmed);
+    let answer = told.recv_timeout(Duration::from_secs(20)).expect("answers");
+    assert_eq!(answer.ok(), Some(json!({ "cleared": 1 })));
+    assert!(
+        !rig.arm_copies(&unused).exists(),
+        "it answers once the copies are gone"
+    );
+
+    let taken = arm(&mut rig);
+    let ArmedPanel::Chose(picked) = rig.chooser_in(&tab, None) else {
+        panic!("the page takes the file");
+    };
+    assert_eq!(
+        rig.result("files.disarm", json!({ "arms": [taken["arm"]] })),
+        json!({ "cleared": 0 })
+    );
+    assert_eq!(std::fs::read(&picked[0]).expect("still there"), b"armed");
+}
+
+#[test]
 fn files_disarm_and_closing_the_tab_end_arms_and_drop_their_copies() {
     let mut rig = files_rig();
     let (_scratch, real) = real_dir();

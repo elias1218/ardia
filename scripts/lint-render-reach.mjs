@@ -3,7 +3,8 @@
 // Reports blocking calls (file and socket I/O, fsync, path checks, keychain, child processes, thread joins, channel
 // waits, block_on, sleeps) that main-thread code reaches through calls into any crate under crates/. Main-thread code
 // is render bodies, window-open paths, functions taking &mut App, &mut Window or &mut Context<..>, every method of the
-// UiHost (coordinator/ui_host.rs) and every AppCoordinator method that isn't only called from background closures.
+// UiHost (coordinator/ui_host.rs), every function a control command answers with (method! in control_ops) and every
+// AppCoordinator method that isn't only called from background closures.
 // A call to one of the shared file, state and secret helpers (sharedHelpers below) counts as a blocking call itself, so
 // it is reported in the function that uses the helper and never inside the helper.
 // Accepted calls live in tools/lint-rules/reach-allow.txt as "<file>::<function> from <caller> <calls> <reason>", one
@@ -721,8 +722,22 @@ class Workspace {
   }
 }
 
+const commandsIn = new WeakMap();
+
+function commands(entry) {
+  return lookup(commandsIn, entry, () => {
+    const names = [...entry.text.matchAll(/\bmethod!\s*[{(]\s*"([^"]+)"\s*,\s*(?:true|false)\s*,\s*(?:Now|Later)\(\s*([\w:]+)\s*\)/g)];
+    for (const [, command, path] of names) {
+      if (entry.functions.some((fn) => fn.name === path && !fn.owners[0])) continue;
+      process.stderr.write(`lint-render-reach: ${entry.file} answers "${command}" with ${path}, which isn't a function in that file\n`);
+      process.exit(2);
+    }
+    return new Set(names.map(([, , path]) => path));
+  });
+}
+
 function isMainThread(fn) {
-  return rootName.test(fn.name) || fn.file === hostImplementation || fn.parameters.some(({ type }) => uiParameter.test(type));
+  return (!fn.owners[0] && commands(fn.entry).has(fn.name)) || rootName.test(fn.name) || fn.file === hostImplementation || fn.parameters.some(({ type }) => uiParameter.test(type));
 }
 
 function siteCall(entry, fn, site) {

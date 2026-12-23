@@ -226,6 +226,26 @@ struct SlowLaunch {
     started: Instant,
 }
 
+fn features_status(app: &Arc<AppCoordinator>) -> Value {
+    use ardia_app::control_ops::table::{Run, find};
+    let Run::Later(run) = find("features.status").expect("listed").run else {
+        panic!("features.status answers later");
+    };
+    let (tell, told) = std::sync::mpsc::channel();
+    let done = Box::new(move |answer| tell.send(answer).expect("asked"));
+    run(app, 0, json!({}), done);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        app.pump();
+        app.poll_parked();
+        if let Ok(answer) = told.try_recv() {
+            return answer.expect("features.status answers");
+        }
+        assert!(Instant::now() < deadline, "features.status never answered");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
 impl SlowLaunch {
     fn start(answers_from: usize) -> SlowLaunch {
         SlowLaunch::with_extension(answers_from, Some(scratch_extension()))
@@ -370,9 +390,7 @@ impl SlowLaunch {
     }
 
     fn features_status(&self) -> Value {
-        let method = ardia_app::control_ops::table::find("features.status").expect("listed");
-        ardia_app::control_ops::table::answer_now(&self.app, 0, method, &json!({}))
-            .expect("features.status answers")
+        features_status(&self.app)
     }
 
     fn reads(&self) -> usize {
@@ -552,9 +570,7 @@ fn a_launch_deadline_spent_warming_still_marks_the_blocker_unavailable() {
         app.content_blocker()
             .is_some_and(|view| view.stats.error.is_some())
     });
-    let method = ardia_app::control_ops::table::find("features.status").expect("listed");
-    let status = ardia_app::control_ops::table::answer_now(&app, 0, method, &json!({}))
-        .expect("features.status answers");
+    let status = features_status(&app);
     assert_eq!(status["adBlocker"]["loaded"], true);
     assert_eq!(status["adBlocker"]["error"], "unavailable");
 }

@@ -406,7 +406,6 @@ struct Book {
     settling: HashSet<String>,
     awaiting: HashMap<String, Awaiting>,
     copy_deadlines: HashMap<String, f64>,
-    root_swept: bool,
 }
 
 impl Book {
@@ -578,6 +577,7 @@ impl Book {
 #[derive(Default)]
 pub struct FileArms {
     book: Mutex<Book>,
+    root_swept: Mutex<bool>,
 }
 
 pub struct PanelPlace<'a> {
@@ -631,11 +631,8 @@ impl FileArms {
     }
 
     pub fn sweep_root_once(&self, root: &str) {
-        let first = {
-            let mut book = self.book.lock();
-            !std::mem::replace(&mut book.root_swept, true)
-        };
-        if first {
+        let mut swept = self.root_swept.lock();
+        if !std::mem::replace(&mut *swept, true) {
             let _ = std::fs::remove_dir_all(root);
         }
     }

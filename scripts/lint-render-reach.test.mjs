@@ -57,6 +57,20 @@ test("blind spot: coordinator methods run on the main thread though they take no
   finds({ [`${app}/history.rs`]: `use crate::coordinator::AppCoordinator;\nimpl AppCoordinator {\n    pub(crate) fn restore(&self) { ${reads} }\n}\n`, [`${app}/coordinator.rs`]: coordinator("") }, ["restore"]);
 });
 
+test("blind spot: control commands run on the main thread though only a table names them", () => {
+  const table = (runs) => `use super::table::{SocketMethod, method};\npub const METHODS: &[SocketMethod] = &[\n${runs.map((run) => `    method! {\n        "notes.${run.name}", false, ${run.how}(${run.name}), "{ok}",\n        "Says how it is", json!({})\n    },\n`).join("")}];\n`;
+  const body = `fn status(c: &AppCoordinator, _: u64, _: &Value) -> Result<Value, ControlError> { load() }\nfn save(c: &AppCoordinator, _: u64, _: Value, done: Done) { load(); }\nfn load() { ${reads} }\n`;
+  const file = `${app}/control_ops/notes.rs`;
+  finds({ [file]: body }, []);
+  for (const run of [{ name: "status", how: "Now" }, { name: "save", how: "Later" }]) {
+    const [finding] = finds({ [file]: body + table([run]) }, ["load"]).findings;
+    assert.match(finding.chain[0], new RegExp(`^${run.name} `));
+  }
+  const elsewhere = check({ [file]: body + table([{ name: "super::other::status", how: "Now" }]) });
+  assert.equal(elsewhere.status, 2);
+  assert.match(elsewhere.stderr, /answers "notes\.super::other::status" with super::other::status, which isn't a function in that file/);
+});
+
 test("functions that draw or open a window are starting points by name alone", () => {
   finds({ [`${app}/window.rs`]: `fn render() { drawn() }\nfn render_root() { drawn_root() }\nfn open_settings_window() { opened() }\nfn reopen_window_later() { missed() }\nfn drawn() { ${reads} }\nfn drawn_root() { ${reads} }\nfn opened() { ${reads} }\nfn missed() { ${reads} }\n` }, ["drawn", "drawn_root", "opened"]);
   finds({ [`${app}/generic.rs`]: `fn on_click<V: 'static>(cx: &mut Context<V>) { ${reads} }\n` }, ["on_click"]);

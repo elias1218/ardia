@@ -3,14 +3,14 @@ use ardia_ui::site::model::ContentBlockerView;
 use ardia_ui::sync_api::FolderInfo;
 use serde_json::{Value, json};
 
-use super::table::{SocketMethod, method};
+use super::kit::{STOPPED, failed};
+use super::table::{Done, SocketMethod, method};
 use crate::coordinator::AppCoordinator;
-use crate::ipc::ControlError;
 
 pub const BLOCKER_UNAVAILABLE: &str = "unavailable";
 
 pub const METHODS: &[SocketMethod] = &[method! {
-    "features.status", false, Now(status), "{platform, updates: {started, startsOnLaunch, buildConfigured, backendAvailable, backendStart, configured?, notSetUp?, buildNotSetUp?, channel?, canCheck?, version?}, adBlocker: {loaded, ready, enabled, settingsAvailable, lists, enabledLists, failedLists, networkFilters, cosmeticFilters, error}, syncCopy}",
+    "features.status", false, Later(status), "{platform, updates: {started, startsOnLaunch, buildConfigured, backendAvailable, backendStart, configured?, notSetUp?, buildNotSetUp?, channel?, canCheck?, version?}, adBlocker: {loaded, ready, enabled, settingsAvailable, lists, enabledLists, failedLists, networkFilters, cosmeticFilters, error}, syncCopy}",
     "What Settings shows for the features a packaged build must ship working, read without changing anything from the same state and copy Settings renders: the platform, Updates (started, whether this platform starts it at launch, whether this instance is set up, whether this build carries update config, whether its updater backend loads and how its start went, and the not-set-up line Settings › Updates would show), the built-in ad blocker (loaded, ready, on, list and filter counts, whether Settings' Content Blocking toggles are available, and a fixed error code) and the Sync sentences Settings builds from its platform words",
     params()
 }];
@@ -120,9 +120,27 @@ pub fn sync_copy(ordinary_folder: Option<&str>) -> Vec<String> {
     copy
 }
 
-fn status(c: &AppCoordinator, _: u64, _: &Value) -> Result<Value, ControlError> {
-    let folder = crate::sync_engine::ordinary_default_folder();
-    Ok(json!({
+fn status(c: &AppCoordinator, _: u64, _: Value, done: Done) {
+    let folder = crate::counted::prepare_in_background(
+        None,
+        "ardia-sync-folder",
+        crate::sync_engine::ordinary_default_folder,
+    );
+    let me = c.weak();
+    c.spawn(async move {
+        let folder = folder.await;
+        done(match (me.upgrade(), folder) {
+            (None, _) => Err(failed(STOPPED)),
+            (_, Err(_)) => Err(failed(
+                "Ardia couldn't look for the Sync folder (no thread).",
+            )),
+            (Some(c), Ok(folder)) => Ok(status_row(&c, folder.as_deref())),
+        });
+    });
+}
+
+fn status_row(c: &AppCoordinator, folder: Option<&std::path::Path>) -> Value {
+    json!({
         "platform": platform(),
         "updates": updates_row(
             crate::updater::peek_state().as_ref(),
@@ -134,8 +152,8 @@ fn status(c: &AppCoordinator, _: u64, _: &Value) -> Result<Value, ControlError> 
             },
         ),
         "adBlocker": blocker_row(c.content_blocker_view().as_ref()),
-        "syncCopy": sync_copy(folder.as_ref().map(|folder| folder.to_string_lossy()).as_deref()),
-    }))
+        "syncCopy": sync_copy(folder.map(|folder| folder.to_string_lossy()).as_deref()),
+    })
 }
 
 #[cfg(test)]

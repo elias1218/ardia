@@ -13,8 +13,8 @@ use super::table::{Done, SocketMethod, method};
 use crate::coordinator::AppCoordinator;
 use crate::file_arms::paths::{clipped, path_problem};
 use crate::file_arms::{
-    Chooser, Count, DEFAULT_ARM_SECONDS, Document, Kind, MAX_ARMS, PanelAsk, PanelPlace, Refusal,
-    Settle, Spec, UNSUPPORTED, now_seconds, stage, supported,
+    Chooser, Count, DEFAULT_ARM_SECONDS, Document, Kind, MAX_ARMS, Outcome, PanelAsk, PanelPlace,
+    Refusal, Settle, Spec, UNSUPPORTED, now_seconds, stage, supported,
 };
 use crate::ipc::ControlError;
 
@@ -181,11 +181,6 @@ fn arm(
         .data_dir
         .as_ref()
         .map(|dir| dir.join(UPLOAD_ROOT).to_string_lossy().into_owned());
-    if kind == Kind::Upload
-        && let Some(root) = &root
-    {
-        arms.sweep_root_once(root);
-    }
     let coordinator = c.weak();
     let id = spec.id.clone();
     let tab_id = spec.tab.clone();
@@ -194,6 +189,11 @@ fn arm(
     let reply = Arc::new(parking_lot::Mutex::new(Some(done)));
     let answer = reply.clone();
     let started = crate::counted::thread_under("ardia-file-arm", consent.clone(), move || {
+        if kind == Kind::Upload
+            && let Some(root) = &root
+        {
+            arms.sweep_root_once(root);
+        }
         let staged = stage(spec, root.as_deref());
         let Some(coordinator) = coordinator.upgrade() else {
             return;
@@ -243,24 +243,45 @@ fn arm(
     }
 }
 
-fn arms(c: &AppCoordinator, _: u64, p: &Value) -> Result<Value, ControlError> {
-    if !supported() {
-        return Ok(json!({ "items": [] }));
+fn answer_once_deleted<T: Send + 'static>(
+    outcome: Outcome<T>,
+    done: Done,
+    view: impl FnOnce(T) -> Value + Send + 'static,
+) {
+    let reply = Arc::new(parking_lot::Mutex::new(Some(done)));
+    let answer = reply.clone();
+    let consent = crate::counted::token();
+    let started = crate::counted::thread_under("ardia-file-arm-copies", consent, move || {
+        let (value, counts) = outcome.finish();
+        record(counts);
+        if let Some(done) = answer.lock().take() {
+            done(Ok(view(value)));
+        }
+    });
+    if let Err(problem) = started {
+        log::warn!("[automation] copies of armed files weren't deleted: {problem}");
+        if let Some(done) = reply.lock().take() {
+            done(Err(failed(
+                "Ardia couldn't delete its copies of armed files (no thread).",
+            )));
+        }
     }
-    let only = id_list(p);
-    let (items, counts) = c.file_arms.list(only.as_deref(), now_seconds()).finish();
-    record(counts);
-    Ok(json!({ "items": items }))
 }
 
-fn disarm(c: &AppCoordinator, _: u64, p: &Value) -> Result<Value, ControlError> {
+fn arms(c: &AppCoordinator, _: u64, p: Value, done: Done) {
     if !supported() {
-        return Ok(json!({ "cleared": 0 }));
+        return done(Ok(json!({ "items": [] })));
     }
-    let only = id_list(p);
-    let (cleared, counts) = c.file_arms.disarm(only.as_deref(), now_seconds()).finish();
-    record(counts);
-    Ok(json!({ "cleared": cleared }))
+    let listed = c.file_arms.list(id_list(&p).as_deref(), now_seconds());
+    answer_once_deleted(listed, done, |items| json!({ "items": items }));
+}
+
+fn disarm(c: &AppCoordinator, _: u64, p: Value, done: Done) {
+    if !supported() {
+        return done(Ok(json!({ "cleared": 0 })));
+    }
+    let cleared = c.file_arms.disarm(id_list(&p).as_deref(), now_seconds());
+    answer_once_deleted(cleared, done, |cleared| json!({ "cleared": cleared }));
 }
 
 impl AppCoordinator {
@@ -565,7 +586,7 @@ pub const METHODS: &[SocketMethod] = &[
         }), &["path"])
     },
     method! {
-        "files.arms", false, Now(arms), "{items: [{arm, kind, tab, paths | path, folder?, once, state, reason?, armedAt, expiresAt, answered, chosen?, downloads?}]}",
+        "files.arms", false, Later(arms), "{items: [{arm, kind, tab, paths | path, folder?, once, state, reason?, armedAt, expiresAt, answered, chosen?, downloads?}]}",
         "Armed uploads and downloads from the last ten minutes and how each went: the files chosen, and each download's id, path, bytes and state",
         schema::obj(
             json!({ "arms": schema::ids("Arm ids from files.armUpload or files.armDownload", 64) }),
@@ -573,7 +594,7 @@ pub const METHODS: &[SocketMethod] = &[
         )
     },
     method! {
-        "files.disarm", true, Now(disarm), "{cleared}",
+        "files.disarm", true, Later(disarm), "{cleared}",
         "Stop armed uploads and downloads before they answer",
         schema::obj(
             json!({ "arms": schema::ids("These arms; every waiting arm when left out", 64) }),
