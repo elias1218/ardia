@@ -706,8 +706,8 @@ fn ui_loop(gpu: Arc<Gpu>, name: &str) {
             let mut designs = vec![
                 "today",
                 "hand_over_frame",
+                "hand_over_frame_in_turn",
                 "worker_does_all",
-                "worker_does_all_main_makes_textures",
             ];
             let turn = round as usize % designs.len();
             designs.rotate_left(turn);
@@ -747,6 +747,7 @@ fn ui_loop(gpu: Arc<Gpu>, name: &str) {
                 let (mut turns, mut frames, mut first, mut frame_times) =
                     (Vec::new(), 0u32, None, Vec::new());
                 let mut pictures = Vec::new();
+                let (mut waiting_pictures, mut made) = (0u32, 0u32);
                 while begin.elapsed() < Duration::from_secs(seconds) {
                     let turn = Instant::now();
                     while let Ok(window) = done_rx.try_recv() {
@@ -755,8 +756,11 @@ fn ui_loop(gpu: Arc<Gpu>, name: &str) {
                         frame_times.push(took);
                         frames += 1;
                     }
-                    for window in 0..windows {
-                        if started[window].is_some() {
+                    let in_turn = design == "hand_over_frame_in_turn";
+                    for step in 0..windows {
+                        let window = (frames as usize + step) % windows;
+                        let device_busy = in_turn && started.iter().any(Option::is_some);
+                        if started[window].is_some() || device_busy {
                             continue;
                         }
                         let pixels = vec![frames as u8; (TILE * TILE * 4) as usize];
@@ -772,7 +776,18 @@ fn ui_loop(gpu: Arc<Gpu>, name: &str) {
                                 frame_times.push(ms(start.elapsed()));
                                 frames += 1;
                             }
-                            "hand_over_frame" => {
+                            "hand_over_frame" | "hand_over_frame_in_turn" => {
+                                if in_turn {
+                                    for _ in 0..waiting_pictures {
+                                        let atlas = gpu.atlas();
+                                        let view = atlas.create_view(&Default::default());
+                                        pictures.push((atlas, view));
+                                    }
+                                    made += waiting_pictures;
+                                    waiting_pictures = 0;
+                                    let extra = pictures.len().saturating_sub(8);
+                                    pictures.drain(..extra);
+                                }
                                 gpu.upload(&scenes[window], &pixels);
                                 let target = gpu.acquire(window);
                                 let commands = gpu.encode(&scenes[window], &target);
@@ -787,14 +802,7 @@ fn ui_loop(gpu: Arc<Gpu>, name: &str) {
                             }
                         }
                     }
-                    if design.ends_with("textures") {
-                        let atlas = gpu.atlas();
-                        let view = atlas.create_view(&Default::default());
-                        pictures.push((atlas, view));
-                        if pictures.len() > 8 {
-                            pictures.remove(0);
-                        }
-                    }
+                    waiting_pictures = (waiting_pictures + u32::from(turns.len() % 10 == 0)).min(4);
                     turns.push(ms(turn.elapsed()));
                     thread::sleep(Duration::from_millis(4));
                 }
@@ -807,7 +815,7 @@ fn ui_loop(gpu: Arc<Gpu>, name: &str) {
                 turns.sort_by(f64::total_cmp);
                 frame_times.sort_by(f64::total_cmp);
                 println!(
-                    "LOOP {name} windows={windows} {design} longest_turn_ms={:.1} busy_share={:.3} turns_over_16ms={long} turns={} frames={frames} first_frame_ms={:.0} frame_median_ms={:.0}",
+                    "LOOP {name} windows={windows} {design} longest_turn_ms={:.1} busy_share={:.3} turns_over_16ms={long} turns={} frames={frames} first_frame_ms={:.0} frame_median_ms={:.0} pictures={made}",
                     turns[turns.len() - 1],
                     total / (seconds as f64 * 1000.0),
                     turns.len(),

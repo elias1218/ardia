@@ -28,8 +28,8 @@ case "${PART:?}" in
     tail -20 /tmp/vtest.log
     ;;
   loops)
-    go vulkan-loop 900 loop
-    go gl-loop 900 loop BACKEND=gl
+    go vulkan-loop 900 loop REPEATS=4
+    go gl-loop 900 loop BACKEND=gl REPEATS=4
     ;;
   gl)
     go gl 900 probe BACKEND=gl REPEATS=4
